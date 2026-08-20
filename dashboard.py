@@ -155,17 +155,22 @@ trading_client, data_client = get_clients()
 # READ ONLY SENTINEL DATA
 # ==========================
 
-account = trading_client.get_account()
+try:
 
-positions = trading_client.get_all_positions()
+    account = trading_client.get_account()
 
+    positions = trading_client.get_all_positions()
 
-market_status = (
-    "OPEN"
-    if trading_client.get_clock().is_open
-    else "CLOSED"
-)
+    market_status = (
+        "OPEN"
+        if trading_client.get_clock().is_open
+        else "CLOSED"
+    )
 
+except Exception as e:
+
+    st.error(f"Alpaca connection error: {e}")
+    st.stop()
 
 
 # ==========================
@@ -177,7 +182,9 @@ sentinel_state = build_sentinel_state(
     positions,
     market_status
 )
+
 sentinel_state["data_client"] = data_client
+
 
 st.session_state["sentinel_state"] = {
     "equity": account.equity,
