@@ -124,7 +124,23 @@ SECRET_KEY = (
 if not API_KEY or not SECRET_KEY:
     st.error("Missing Alpaca API credentials")
     st.stop()
+# ==========================
+# ALPACA CREDENTIAL CHECK
+# ==========================
 
+if not API_KEY:
+    st.error("❌ APCA_API_KEY_ID is missing")
+
+if not SECRET_KEY:
+    st.error("❌ APCA_API_SECRET_KEY is missing")
+
+if API_KEY and SECRET_KEY:
+
+    st.success(
+        f"Alpaca credentials detected | "
+        f"Key length: {len(API_KEY)} | "
+        f"Secret length: {len(SECRET_KEY)}"
+    )
 
 
 @st.cache_resource
@@ -142,6 +158,7 @@ def get_clients():
     )
 
     return trading, data
+    
 
 
 
