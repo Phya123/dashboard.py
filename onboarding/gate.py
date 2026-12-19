@@ -1,5 +1,5 @@
 # ============================================================
-# EML SENTINEL — ACCOUNTS GATE (v3)
+# EML SENTINEL — ACCOUNTS GATE (v3.1, member-code hardened)
 # File location in your repo:  onboarding/gate.py
 #
 # Real member accounts for the Command Center:
@@ -9,10 +9,17 @@
 #     every member's name across visits.
 #   - Sidebar: profile chip, Edit profile, Log out.
 #
-# Database path: <repo>/data/sentinel_users.db
+# Database path: /app/data/sentinel_users.db when the Railway
+# Volume is mounted there, else <repo>/data/sentinel_users.db
 # (override with env var SENTINEL_DB_PATH).
 # IMPORTANT: on Railway, attach a Volume mounted at /app/data or
 # the database resets on every redeploy. See README-DEPLOY.md.
+#
+# MEMBER CODE: creating an account requires the member code in
+# env var SENTINEL_INVITE_CODE (set it in Railway Variables —
+# never hard-code it here, this file goes to GitHub). Without
+# that variable, sign-ups stay closed, so a stranger with the
+# app link cannot self-register into the dashboard.
 #
 # The dashboard stays READ ONLY — accounts never touch Alpaca
 # or trading functions.
@@ -27,11 +34,26 @@ from datetime import datetime
 
 import streamlit as st
 
-DB_PATH = os.getenv("SENTINEL_DB_PATH") or os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "data",
-    "sentinel_users.db",
-)
+def _default_db_path():
+    # Railway Volume mount wins, wherever the repo root sits.
+    if os.path.isdir("/app/data"):
+        return "/app/data/sentinel_users.db"
+    return os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data",
+        "sentinel_users.db",
+    )
+
+
+DB_PATH = os.getenv("SENTINEL_DB_PATH") or _default_db_path()
+
+
+def invite_code_ok(code):
+    """True only if a member code is configured and matches."""
+    expected = (os.getenv("SENTINEL_INVITE_CODE") or "").strip()
+    if not expected:
+        return False
+    return hmac.compare_digest((code or "").strip(), expected)
 
 TIERS = [
     "Starter — Paper Trading",
@@ -209,6 +231,11 @@ def _signup_tab():
         username = st.text_input("Choose a Username", placeholder="3+ characters")
         password = st.text_input("Choose a Password", type="password", help="6+ characters")
         password2 = st.text_input("Repeat Password", type="password")
+        member_code = st.text_input(
+            "Member Code",
+            type="password",
+            help="The code you got when you joined. No code, no account.",
+        )
         tier = st.selectbox("Your Tier", TIERS)
         mode = st.radio(
             "Trading Mode",
@@ -223,6 +250,9 @@ def _signup_tab():
         )
         submitted = st.form_submit_button("✅ Create My Account", use_container_width=True)
     if submitted:
+        if not invite_code_ok(member_code):
+            st.error("That member code isn't right. Accounts are for members only.")
+            return
         if password != password2:
             st.error("Passwords don't match.")
             return
