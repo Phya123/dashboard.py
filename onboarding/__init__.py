@@ -2,7 +2,10 @@
 EML SENTINEL ONBOARDING PACKAGE
 """
 
-from .profile import UserProfile
+try:
+    from .profile import UserProfile
+except ModuleNotFoundError:
+    UserProfile = None
 from .onboarding import OnboardingManager
 
 __all__ = [
