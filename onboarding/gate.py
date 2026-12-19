@@ -53,7 +53,11 @@ def invite_code_ok(code):
     expected = (os.getenv("SENTINEL_INVITE_CODE") or "").strip()
     if not expected:
         return False
-    return hmac.compare_digest((code or "").strip(), expected)
+    # Compare as UTF-8 bytes: hmac.compare_digest on str raises TypeError
+    # when either side contains non-ASCII characters.
+    return hmac.compare_digest(
+        (code or "").strip().encode("utf-8"), expected.encode("utf-8")
+    )
 
 TIERS = [
     "Starter — Paper Trading",
