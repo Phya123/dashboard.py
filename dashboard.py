@@ -65,7 +65,10 @@ st.set_page_config(
     page_icon="🤖",
     layout="wide"
 )
+from onboarding.gate import run_onboarding
 
+if not run_onboarding():
+    st.stop()
 
 # ==========================
 # SYMBOLS
