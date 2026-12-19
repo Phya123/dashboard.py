@@ -6,7 +6,10 @@ try:
     from .profile import UserProfile
 except ModuleNotFoundError:
     UserProfile = None
-from .onboarding import OnboardingManager
+try:
+    from .onboarding import OnboardingManager
+except ImportError:
+    OnboardingManager = None
 
 __all__ = [
     "UserProfile",
