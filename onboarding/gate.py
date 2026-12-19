@@ -1,21 +1,37 @@
 # ============================================================
-# EML SENTINEL — ONBOARDING GATE
+# EML SENTINEL — ACCOUNTS GATE (v3)
 # File location in your repo:  onboarding/gate.py
 #
-# First-time members see a 3-step onboarding:
-#   1) Welcome  2) Create Sentinel profile  3) Risk acknowledgment
-# HARDENED v2: profile is SESSION-ONLY (st.session_state).
-# No shared sentinel_profile.json on the server, so the first
-# visitor can never become every visitor's profile.
-# NOTE: onboarding is a welcome gate, NOT a login. Anyone with
-# the link who completes it sees the dashboard behind it.
-# Do not share the link publicly until real per-user auth /
-# per-user Alpaca keys are added. Dashboard stays READ ONLY.
+# Real member accounts for the Command Center:
+#   - Sign up: callsign, username, password, tier, mode, risk check
+#   - Log in: username + password (PBKDF2-hashed, salted — never plain)
+#   - Profiles live in a SQLite database, so the app REMEMBERS
+#     every member's name across visits.
+#   - Sidebar: profile chip, Edit profile, Log out.
+#
+# Database path: <repo>/data/sentinel_users.db
+# (override with env var SENTINEL_DB_PATH).
+# IMPORTANT: on Railway, attach a Volume mounted at /app/data or
+# the database resets on every redeploy. See README-DEPLOY.md.
+#
+# The dashboard stays READ ONLY — accounts never touch Alpaca
+# or trading functions.
 # ============================================================
 
+import hashlib
+import hmac
+import os
+import secrets
+import sqlite3
 from datetime import datetime
 
 import streamlit as st
+
+DB_PATH = os.getenv("SENTINEL_DB_PATH") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "data",
+    "sentinel_users.db",
+)
 
 TIERS = [
     "Starter — Paper Trading",
@@ -35,24 +51,134 @@ RISK_POINTS = [
 
 
 # ==========================
-# PROFILE STORAGE
+# DATABASE
+# ==========================
+
+def _db():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            username   TEXT PRIMARY KEY,
+            callsign   TEXT NOT NULL,
+            tier       TEXT NOT NULL,
+            mode       TEXT NOT NULL,
+            pw_hash    TEXT NOT NULL,
+            pw_salt    TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def _hash_pw(password, salt_hex):
+    return hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 200_000
+    ).hex()
+
+
+def _row_to_profile(row):
+    return {
+        "username": row["username"],
+        "callsign": row["callsign"],
+        "tier": row["tier"],
+        "mode": row["mode"],
+        "created_at": row["created_at"],
+    }
+
+
+def create_user(username, password, callsign, tier, mode):
+    """Returns (True, profile) or (False, error_message)."""
+    username = username.strip().lower()
+    if len(username) < 3:
+        return False, "Username needs at least 3 characters."
+    if len(password) < 6:
+        return False, "Password needs at least 6 characters."
+    if not callsign.strip():
+        return False, "Pick a callsign — that's your Sentinel name."
+    salt = secrets.token_hex(16)
+    now = datetime.now().isoformat(timespec="seconds")
+    conn = None
+    try:
+        conn = _db()
+        conn.execute(
+            "INSERT INTO users (username, callsign, tier, mode, pw_hash, pw_salt, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (username, callsign.strip(), tier, mode, _hash_pw(password, salt), salt, now, now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        return True, _row_to_profile(row)
+    except sqlite3.IntegrityError:
+        return False, "That username is taken — pick another."
+    except Exception as e:
+        return False, f"Account error: {e}"
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def verify_user(username, password):
+    """Return the profile dict if the login is correct, else None."""
+    try:
+        conn = _db()
+        row = conn.execute(
+            "SELECT * FROM users WHERE username = ?", (username.strip().lower(),)
+        ).fetchone()
+        conn.close()
+        if row is None:
+            return None
+        candidate = _hash_pw(password, row["pw_salt"])
+        if hmac.compare_digest(candidate, row["pw_hash"]):
+            return _row_to_profile(row)
+    except Exception:
+        pass
+    return None
+
+
+def update_user_profile(username, callsign, tier, mode):
+    try:
+        conn = _db()
+        conn.execute(
+            "UPDATE users SET callsign = ?, tier = ?, mode = ?, updated_at = ? WHERE username = ?",
+            (callsign.strip(), tier, mode, datetime.now().isoformat(timespec="seconds"), username),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        conn.close()
+        return _row_to_profile(row)
+    except Exception:
+        return None
+
+
+# ==========================
+# SESSION
 # ==========================
 
 def load_profile():
-    """Session-only profile: each visitor gets their own."""
     return st.session_state.get("sentinel_profile")
 
 
-def save_profile(profile):
+def _log_in(profile):
     st.session_state["sentinel_profile"] = profile
+    st.session_state["ob_edit"] = False
+
+
+def _log_out():
+    st.session_state.pop("sentinel_profile", None)
+    st.session_state["ob_edit"] = False
 
 
 # ==========================
-# ONBOARDING SCREENS
+# SCREENS
 # ==========================
 
-def _welcome():
-    st.title("🤖 Welcome to the X7 Sentinel Command Center")
+def _welcome_blurb():
     st.markdown(
         "**EML SENTINEL** watches the market so you don't have to stare at charts all day.\n\n"
         "- 📊 Live Alpaca account intelligence — equity, cash, buying power\n"
@@ -61,29 +187,32 @@ def _welcome():
         "- 🌐 The full EML ecosystem hub\n\n"
         "**My bot trades. My dashboard watches.** This dashboard is read-only."
     )
-    if st.button("🚀 Begin Setup", use_container_width=True):
-        st.session_state["ob_step"] = 2
-        st.rerun()
 
 
-def _profile_form(existing=None):
-    st.subheader("🧠 Create Your Sentinel Profile")
-    existing = existing or {}
-    with st.form("sentinel_onboarding_form"):
-        callsign = st.text_input(
-            "Callsign / Name",
-            value=existing.get("callsign", ""),
-            placeholder="e.g. SLIME",
-        )
-        tier = st.selectbox(
-            "Your Tier",
-            TIERS,
-            index=TIERS.index(existing["tier"]) if existing.get("tier") in TIERS else 0,
-        )
+def _login_tab():
+    with st.form("sentinel_login_form"):
+        username = st.text_input("Username")
+        password = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Log In →", use_container_width=True)
+    if submitted:
+        profile = verify_user(username, password)
+        if profile:
+            _log_in(profile)
+            st.rerun()
+        else:
+            st.error("Username or password didn't match. Try again.")
+
+
+def _signup_tab():
+    with st.form("sentinel_signup_form"):
+        callsign = st.text_input("Callsign / Name", placeholder="e.g. SLIME")
+        username = st.text_input("Choose a Username", placeholder="3+ characters")
+        password = st.text_input("Choose a Password", type="password", help="6+ characters")
+        password2 = st.text_input("Repeat Password", type="password")
+        tier = st.selectbox("Your Tier", TIERS)
         mode = st.radio(
             "Trading Mode",
             ["Paper Trading (practice money)", "Live Trading (real money)"],
-            index=1 if existing.get("mode", "").startswith("Live") else 0,
             help="Paper trading uses simulated funds. Live trading uses your real Alpaca account.",
         )
         st.markdown("**Before you enter, read and accept:**")
@@ -92,38 +221,47 @@ def _profile_form(existing=None):
         agree = st.checkbox(
             "I understand the risks. I know Sentinel is educational only and this dashboard is read-only."
         )
-        submitted = st.form_submit_button("✅ Create My Profile & Enter", use_container_width=True)
-
+        submitted = st.form_submit_button("✅ Create My Account", use_container_width=True)
     if submitted:
-        if not callsign.strip():
-            st.error("Pick a callsign first — that's your Sentinel name in the Command Center.")
+        if password != password2:
+            st.error("Passwords don't match.")
             return
         if not agree:
-            st.error("You must check the risk box to enter the Command Center.")
+            st.error("You must check the risk box to create an account.")
             return
-        profile = {
-            "callsign": callsign.strip(),
-            "tier": tier,
-            "mode": mode,
-            "risk_accepted": True,
-            "created_at": existing.get("created_at") or datetime.now().isoformat(timespec="seconds"),
-            "updated_at": datetime.now().isoformat(timespec="seconds"),
-        }
-        save_profile(profile)
-        st.session_state["ob_step"] = 3
+        ok, result = create_user(username, password, callsign, tier, mode)
+        if ok:
+            _log_in(result)
+            st.success(f"🦎 Account created. Welcome to the Command Center, {result['callsign']}.")
+            st.rerun()
+        else:
+            st.error(result)
+
+
+def _edit_form(profile):
+    st.subheader("🧠 Edit Your Sentinel Profile")
+    with st.form("sentinel_edit_form"):
+        callsign = st.text_input("Callsign / Name", value=profile["callsign"])
+        tier = st.selectbox(
+            "Your Tier",
+            TIERS,
+            index=TIERS.index(profile["tier"]) if profile["tier"] in TIERS else 0,
+        )
+        mode = st.radio(
+            "Trading Mode",
+            ["Paper Trading (practice money)", "Live Trading (real money)"],
+            index=1 if profile["mode"].startswith("Live") else 0,
+        )
+        submitted = st.form_submit_button("Save Changes", use_container_width=True)
+    if submitted:
+        updated = update_user_profile(profile["username"], callsign, tier, mode)
+        if updated:
+            _log_in(updated)
+            st.rerun()
+        else:
+            st.error("Couldn't save — try again.")
+    if st.button("Cancel"):
         st.session_state["ob_edit"] = False
-        st.rerun()
-
-
-def _done(profile):
-    st.success(f"🦎 Profile locked in. Welcome to the Command Center, {profile['callsign']}.")
-    st.markdown(
-        f"- **Tier:** {profile['tier']}\n"
-        f"- **Mode:** {profile['mode']}\n"
-        "- **Dashboard:** READ ONLY — Sentinel watches, you decide."
-    )
-    if st.button("Enter the Command Center →", use_container_width=True):
-        st.session_state["ob_step"] = 0
         st.rerun()
 
 
@@ -133,39 +271,35 @@ def _done(profile):
 
 def run_onboarding():
     """
-    Returns True when the visitor may see the dashboard.
-    Returns False while onboarding is on screen (caller should st.stop()).
+    Returns True when a logged-in member may see the dashboard.
+    Returns False while login / signup / edit is on screen
+    (caller should st.stop()).
     """
     profile = load_profile()
 
-    # Editing an existing profile
-    if profile and st.session_state.get("ob_edit"):
-        st.title("🤖 EML SENTINEL AI COMMAND CENTER")
-        _profile_form(existing=profile)
-        if st.button("Cancel"):
-            st.session_state["ob_edit"] = False
-            st.rerun()
-        return False
-
-    # Returning member — straight in, with a small sidebar chip
     if profile:
+        if st.session_state.get("ob_edit"):
+            st.title("🤖 EML SENTINEL AI COMMAND CENTER")
+            _edit_form(profile)
+            return False
         with st.sidebar:
-            st.markdown(f"🧠 **Sentinel:** {profile.get('callsign', 'Member')}")
-            st.caption(f"{profile.get('tier', '')} • {profile.get('mode', '')}")
+            st.markdown(f"🧠 **Sentinel:** {profile['callsign']}")
+            st.caption(f"@{profile['username']} • {profile['tier']} • {profile['mode']}")
             if st.button("Edit profile"):
                 st.session_state["ob_edit"] = True
                 st.rerun()
+            if st.button("Log out"):
+                _log_out()
+                st.rerun()
         return True
 
-    # New member — onboarding flow
     st.title("🤖 EML SENTINEL AI COMMAND CENTER")
     st.caption("🤖 SENTINEL AI CORE | 🔒 DASHBOARD READ ONLY")
-    step = st.session_state.get("ob_step", 1)
-    if step == 1:
-        _welcome()
-    elif step == 2:
-        _profile_form()
-    elif step == 3:
-        _done(load_profile())
-        return False
+    st.header("🤖 Welcome to the X7 Sentinel Command Center")
+    _welcome_blurb()
+    tab_login, tab_signup = st.tabs(["Log In", "Create Account"])
+    with tab_login:
+        _login_tab()
+    with tab_signup:
+        _signup_tab()
     return False
