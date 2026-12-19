@@ -4,22 +4,18 @@
 #
 # First-time members see a 3-step onboarding:
 #   1) Welcome  2) Create Sentinel profile  3) Risk acknowledgment
-# The profile is saved to sentinel_profile.json in the app root
-# and kept in st.session_state. Returning members skip straight
-# to the Command Center. The dashboard stays READ ONLY —
-# onboarding never touches Alpaca or trading functions.
+# HARDENED v2: profile is SESSION-ONLY (st.session_state).
+# No shared sentinel_profile.json on the server, so the first
+# visitor can never become every visitor's profile.
+# NOTE: onboarding is a welcome gate, NOT a login. Anyone with
+# the link who completes it sees the dashboard behind it.
+# Do not share the link publicly until real per-user auth /
+# per-user Alpaca keys are added. Dashboard stays READ ONLY.
 # ============================================================
 
-import json
-import os
 from datetime import datetime
 
 import streamlit as st
-
-PROFILE_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "sentinel_profile.json",
-)
 
 TIERS = [
     "Starter — Paper Trading",
@@ -43,28 +39,12 @@ RISK_POINTS = [
 # ==========================
 
 def load_profile():
-    """Return the saved Sentinel profile dict, or None."""
-    if st.session_state.get("sentinel_profile"):
-        return st.session_state["sentinel_profile"]
-    try:
-        if os.path.exists(PROFILE_PATH):
-            with open(PROFILE_PATH, "r") as f:
-                profile = json.load(f)
-            st.session_state["sentinel_profile"] = profile
-            return profile
-    except Exception:
-        pass
-    return None
+    """Session-only profile: each visitor gets their own."""
+    return st.session_state.get("sentinel_profile")
 
 
 def save_profile(profile):
     st.session_state["sentinel_profile"] = profile
-    try:
-        with open(PROFILE_PATH, "w") as f:
-            json.dump(profile, f, indent=2)
-    except Exception:
-        # Session copy still works even if the disk is read-only.
-        pass
 
 
 # ==========================
